@@ -979,6 +979,58 @@ void test_parse_duplicate_keys_last_wins(void)
     destroy_parse_ctx(&ctx);
 }
 
+void test_parse_ignores_nested_oauth_fields(void)
+{
+    int ret;
+    struct flb_oauth2 ctx = {0};
+    const char *payload = "{\"access_token\":\"top-token\","
+                          "\"token_type\":\"Bearer\","
+                          "\"expires_in\":3600,"
+                          "\"metadata\":{\"access_token\":\"nested-token\","
+                          "\"token_type\":\"Nested\",\"expires_in\":1}}";
+
+    ctx.refresh_skew = FLB_OAUTH2_DEFAULT_SKEW_SECS;
+    ret = flb_oauth2_parse_json_response(payload, strlen(payload), &ctx);
+
+    TEST_CHECK(ret == 0);
+    TEST_CHECK(strcmp(ctx.access_token, "top-token") == 0);
+    TEST_CHECK(strcmp(ctx.token_type, "Bearer") == 0);
+    TEST_CHECK(ctx.expires_in == 3240);
+
+    destroy_parse_ctx(&ctx);
+}
+
+void test_parse_rejects_invalid_required_token_types(void)
+{
+    int index;
+    int ret;
+    struct flb_oauth2 ctx;
+    const char *payloads[] = {
+        "{\"access_token\":null,\"token_type\":\"Bearer\",\"expires_in\":3600}",
+        "{\"access_token\":123,\"token_type\":\"Bearer\",\"expires_in\":3600}",
+        "{\"access_token\":\"\",\"token_type\":\"Bearer\",\"expires_in\":3600}",
+        "{\"access_token\":\"token\",\"token_type\":null,\"expires_in\":3600}",
+        "{\"access_token\":\"token\",\"token_type\":123,\"expires_in\":3600}",
+        "{\"access_token\":\"token\",\"token_type\":\"\",\"expires_in\":3600}"
+    };
+
+    for (index = 0; index < (int) (sizeof(payloads) / sizeof(payloads[0])); index++) {
+        memset(&ctx, 0, sizeof(ctx));
+        populate_parse_ctx(&ctx, "old-token", "OldBearer", 1200);
+        ctx.refresh_skew = FLB_OAUTH2_DEFAULT_SKEW_SECS;
+
+        ret = flb_oauth2_parse_json_response(payloads[index],
+                                             strlen(payloads[index]), &ctx);
+
+        TEST_CHECK(ret == -1);
+        TEST_CHECK(strcmp(ctx.access_token, "old-token") == 0);
+        TEST_CHECK(strcmp(ctx.token_type, "OldBearer") == 0);
+        TEST_CHECK(ctx.expires_in == 1200);
+
+        destroy_parse_ctx(&ctx);
+    }
+}
+
 void test_parse_rejects_missing_required_fields(void)
 {
     int index;
@@ -1367,6 +1419,9 @@ TEST_LIST = {
      test_parse_refreshes_token_transactionally},
     {"parse_accepts_quoted_expires_in", test_parse_accepts_quoted_expires_in},
     {"parse_duplicate_keys_last_wins", test_parse_duplicate_keys_last_wins},
+    {"parse_ignores_nested_oauth_fields", test_parse_ignores_nested_oauth_fields},
+    {"parse_rejects_invalid_required_token_types",
+     test_parse_rejects_invalid_required_token_types},
     {"parse_rejects_missing_required_fields",
      test_parse_rejects_missing_required_fields},
     {"parse_rejects_invalid_expires_in", test_parse_rejects_invalid_expires_in},

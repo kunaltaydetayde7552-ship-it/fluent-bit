@@ -476,6 +476,7 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
     jsmntok_t *tokens;
     char tmp_num[32];
     uint64_t new_expires_in = 0;
+    int invalid_response = FLB_FALSE;
 
     jsmn_init(&parser);
     tokens = flb_calloc(1, sizeof(jsmntok_t) * tokens_size);
@@ -498,14 +499,21 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
         return -1;
     }
 
-    for (i = 1; i < ret; i++) {
+    /*
+     * jsmn emits nested object members immediately after their parent
+     * value.  Advance past the complete value after each top-level pair so
+     * that keys inside nested objects cannot be mistaken for OAuth fields.
+     */
+    for (i = 1; i < ret;) {
         t = &tokens[i];
 
         if (t->type != JSMN_STRING) {
+            i++;
             continue;
         }
 
         if (t->start == -1 || t->end == -1 || (t->start == 0 && t->end == 0)) {
+            invalid_response = FLB_TRUE;
             break;
         }
 
@@ -513,15 +521,25 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
         key_len = (t->end - t->start);
 
         if (i + 1 >= ret) {
+            invalid_response = FLB_TRUE;
             break;
         }
 
         i++;
         t = &tokens[i];
+        if (t->start == -1 || t->end == -1 || t->end < t->start) {
+            invalid_response = FLB_TRUE;
+            break;
+        }
         val = json_data + t->start;
         val_len = (t->end - t->start);
 
         if (key_cmp(key, key_len, "access_token") == 0) {
+            if (t->type != JSMN_STRING || val_len <= 0) {
+                invalid_response = FLB_TRUE;
+                break;
+            }
+
             if (new_access_token) {
                 flb_sds_destroy(new_access_token);
             }
@@ -529,10 +547,16 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
             new_access_token = flb_sds_create_len(val, val_len);
             if (!new_access_token) {
                 flb_errno();
+                invalid_response = FLB_TRUE;
                 break;
             }
         }
         else if (key_cmp(key, key_len, "token_type") == 0) {
+            if (t->type != JSMN_STRING || val_len <= 0) {
+                invalid_response = FLB_TRUE;
+                break;
+            }
+
             if (new_token_type) {
                 flb_sds_destroy(new_token_type);
             }
@@ -540,6 +564,7 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
             new_token_type = flb_sds_create_len(val, val_len);
             if (!new_token_type) {
                 flb_errno();
+                invalid_response = FLB_TRUE;
                 break;
             }
         }
@@ -583,11 +608,17 @@ int flb_oauth2_parse_json_response(const char *json_data, size_t json_size,
             new_expires_in = parsed_expires_in;
             new_expires_in -= (new_expires_in / 10);
         }
+
+        i++;
+        while (i < ret && tokens[i].start >= 0 && tokens[i].start < t->end) {
+            i++;
+        }
     }
 
     flb_free(tokens);
 
-    if (!new_access_token || !new_token_type || new_expires_in <= ctx->refresh_skew) {
+    if (invalid_response || !new_access_token || !new_token_type ||
+        new_expires_in <= ctx->refresh_skew) {
         flb_sds_destroy(new_access_token);
         flb_sds_destroy(new_token_type);
         return -1;
