@@ -32,6 +32,11 @@
 #include <errno.h>
 #include <msgpack.h>
 
+#ifdef FLB_HAVE_FORK
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include <monkey/mk_core.h>
 #include <fluent-bit/flb_macros.h>
 #include <fluent-bit/flb_config.h>
@@ -210,6 +215,43 @@ void flb_utils_warn_c(const char *msg)
 }
 
 #ifdef FLB_HAVE_FORK
+static int flb_utils_redirect_stdio(void)
+{
+    int null_fd;
+    int new_fd;
+
+    /* Keep the descriptor above stderr while closing the stdio streams. */
+    null_fd = open("/dev/null", O_RDWR);
+    if (null_fd < 0) {
+        return -1;
+    }
+
+    if (null_fd <= STDERR_FILENO) {
+        new_fd = fcntl(null_fd, F_DUPFD, STDERR_FILENO + 1);
+        if (new_fd < 0) {
+            close(null_fd);
+            return -1;
+        }
+
+        close(null_fd);
+        null_fd = new_fd;
+    }
+
+    fclose(stdin);
+    fclose(stdout);
+    fclose(stderr);
+
+    if (dup2(null_fd, STDIN_FILENO) < 0 ||
+        dup2(null_fd, STDOUT_FILENO) < 0 ||
+        dup2(null_fd, STDERR_FILENO) < 0) {
+        close(null_fd);
+        return -1;
+    }
+
+    close(null_fd);
+    return 0;
+}
+
 /* Run current process in background mode */
 int flb_utils_set_daemon(struct flb_config *config)
 {
@@ -238,8 +280,9 @@ int flb_utils_set_daemon(struct flb_config *config)
     /* Our last STDOUT messages */
     flb_info("switching to background mode (PID=%ld)", (long) getpid());
 
-    fclose(stderr);
-    fclose(stdout);
+    if (flb_utils_redirect_stdio() != 0) {
+        exit(EXIT_FAILURE);
+    }
 
     return 0;
 }
